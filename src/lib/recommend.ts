@@ -232,7 +232,24 @@ function scorePick(raw: SportyEventRaw, market: SportyEventRaw["markets"][0], ou
 
 // ── API Fetch ────────────────────────────────────────────────────
 
-async function fetchSportEvents(sportId: string): Promise<TournamentGroup[]> {
+// Cache each sport's event catalogue for the lifetime of this invocation.
+// The four getters (safe, draw, risky, day) all fetch the same sports, so
+// without this one generation run fires ~48 SportyBet requests (football is
+// fetched 4×). That's enough to trip SportyBet's per-IP rate limit by the
+// time the *day* sweep runs (it goes last), silently dropping sports —
+// observed as "football missing from the day sweep while safe kept it".
+// Fetch each sport once and reuse it across all four getters.
+const eventCache = new Map<string, Promise<TournamentGroup[]>>();
+
+function fetchSportEvents(sportId: string): Promise<TournamentGroup[]> {
+  const cached = eventCache.get(sportId);
+  if (cached) return cached;
+  const p = fetchSportEventsUncached(sportId);
+  eventCache.set(sportId, p);
+  return p;
+}
+
+async function fetchSportEventsUncached(sportId: string): Promise<TournamentGroup[]> {
   const all: TournamentGroup[] = [];
 
   for (let page = 1; page <= MAX_PAGES_PER_SPORT; page++) {
@@ -244,18 +261,31 @@ async function fetchSportEvents(sportId: string): Promise<TournamentGroup[]> {
       option: "1",
     });
     const url = `${SPORTYBET_FACTS}/pcUpcomingEvents?${params.toString()}`;
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-    });
-    if (!res.ok) break;
-    const json = await res.json();
-    if (json.bizCode !== 10000) break;
 
+    // Retry once on a transient failure / empty catalogue before giving up
+    // on this page — SportyBet intermittently returns a rate-limited response.
+    let json: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+          },
+        });
+        if (res.ok) {
+          json = await res.json();
+          if (json.bizCode === 10000) break;
+        }
+      } catch {
+        json = null;
+      }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+    }
+
+    if (!json || json.bizCode !== 10000) break;
     const tournaments: TournamentGroup[] = json.data?.tournaments || [];
     if (tournaments.length === 0) break;
     all.push(...tournaments);
