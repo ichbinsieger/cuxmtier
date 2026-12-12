@@ -81,10 +81,19 @@ export async function generateAndStore(force = false): Promise<number> {
     }
   }
 
+  const t0 = Date.now();
   const slips = await getRecommendations();
+  const t1 = Date.now();
   const drawSlip = await getDrawRecommendation();
+  const t2 = Date.now();
   const riskySlip = await getRiskyRecommendation();
+  const t3 = Date.now();
   const daySlips = await getDaySlips();
+  const t4 = Date.now();
+  console.log(
+    `[generate] safe=${slips.length} (${t1 - t0}ms) draw=${drawSlip ? 1 : 0} (${t2 - t1}ms) ` +
+    `risky=${riskySlip ? 1 : 0} (${t3 - t2}ms) day=${daySlips.length} (${t4 - t3}ms) total=${t4 - t0}ms`
+  );
 
   if (slips.length === 0 && !drawSlip && !riskySlip && daySlips.length === 0) return 0;
 

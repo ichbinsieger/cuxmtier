@@ -82,8 +82,15 @@ async function throttle(): Promise<void> {
   apiCallTimes.push(Date.now());
 }
 
+// Once the free-plan key is rate-limited (429) or rejected (401/403), every
+// subsequent call in this invocation will also fail — so stop calling and
+// skip straight to the bookmaker-only fallback. Without this, a rate-limited
+// key still burns ~4 minutes throttling through ~40 doomed calls, which can
+// blow the 300s function budget and abort the whole generation run.
+let apiBlocked = false;
+
 async function apiGet<T>(path: string, timeoutMs = 10_000): Promise<T | null> {
-  if (!API_KEY) return null;
+  if (!API_KEY || apiBlocked) return null;
   await throttle();
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -92,6 +99,10 @@ async function apiGet<T>(path: string, timeoutMs = 10_000): Promise<T | null> {
       headers: { "x-apisports-key": API_KEY, Accept: "application/json" },
       signal: ctrl.signal,
     });
+    if (res.status === 429 || res.status === 401 || res.status === 403) {
+      apiBlocked = true;
+      return null;
+    }
     if (!res.ok) return null;
     const json = (await res.json()) as { errors?: unknown; response?: T };
     // API-Sports returns errors as a non-empty object on failures.
